@@ -24,16 +24,16 @@ isolated browser profile, reusing your existing browser installations.
 %autosetup
 
 %install
-install -D -m0755 web-app-hub %{buildroot}%{_bindir}/web-app-hub
+install -D -m0755 web-app-hub "%{buildroot}%{_bindir}/web-app-hub"
 install -D -m0644 %{appid}.desktop \
-    %{buildroot}%{_datadir}/applications/%{appid}.desktop
+    "%{buildroot}%{_datadir}/applications/%{appid}.desktop"
 install -D -m0644 %{appid}.metainfo.xml \
-    %{buildroot}%{_datadir}/metainfo/%{appid}.metainfo.xml
+    "%{buildroot}%{_datadir}/metainfo/%{appid}.metainfo.xml"
 install -D -m0644 %{appid}.png \
-    %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/%{appid}.png
+    "%{buildroot}%{_datadir}/icons/hicolor/256x256/apps/%{appid}.png"
 
 %check
-desktop-file-validate %{buildroot}%{_datadir}/applications/%{appid}.desktop || :
+desktop-file-validate "%{buildroot}%{_datadir}/applications/%{appid}.desktop" || :
 
 %files
 %license LICENSE

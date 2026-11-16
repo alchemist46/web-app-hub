@@ -29,6 +29,12 @@ install -m0644 "$ASSETS/org.pvermeer.WebAppHub.png"            "$PKGDIR/"
 install -m0644 LICENSE                                         "$PKGDIR/"
 
 RPMTOP="$ROOT/target/rpmbuild"
+# rpm's build-root post-processing scripts (e.g. add-det) break on paths
+# containing whitespace, so fall back to a temporary topdir in that case.
+if [[ "$RPMTOP" =~ [[:space:]] ]]; then
+    RPMTOP="$STAGE/rpmbuild"
+    echo "    (repo path contains spaces; using temporary rpmbuild dir $RPMTOP)"
+fi
 mkdir -p "$RPMTOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 tar -C "$STAGE" -czf "$RPMTOP/SOURCES/$NAME-$VERSION.tar.gz" "$NAME-$VERSION"
 
