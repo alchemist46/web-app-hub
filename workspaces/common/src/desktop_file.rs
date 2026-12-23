@@ -776,13 +776,12 @@ impl DesktopFile {
         Ok(())
     }
 
-    /// Prefix for the desktop `Exec=` that routes an isolated Chromium app
-    /// through `web-app-hub launch` so its window geometry is restored. Empty
-    /// for every other case (Firefox apps remember geometry themselves;
-    /// non-isolated apps share the user's real browser profile). The `%{command}`
+    /// Prefix for the desktop `Exec=` that routes a Chromium app through
+    /// `web-app-hub launch` so its window geometry is restored. Empty for other
+    /// browsers (Firefox apps remember geometry themselves). The `%{command}`
     /// placeholder that follows it is the browser run command.
     fn build_launch_prefix(entries: &DesktopFileEntries) -> String {
-        if entries.browser.base != Base::Chromium || !entries.isolate {
+        if entries.browser.base != Base::Chromium {
             return String::new();
         }
 
@@ -790,6 +789,10 @@ impl DesktopFile {
             error!("Could not resolve own executable path; window size won't be remembered");
             return String::new();
         };
+
+        if !entries.isolate {
+            return format!("\"{}\" launch -- ", self_bin.display());
+        }
 
         format!(
             "\"{}\" launch --profile \"{}\" -- ",

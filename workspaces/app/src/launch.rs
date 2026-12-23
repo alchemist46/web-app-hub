@@ -9,9 +9,8 @@
 //! appends `--window-size` / `--window-position` (or `--start-maximized`) before
 //! `exec`ing the real browser, so the window reopens where the user left it.
 //!
-//! Only isolated Chromium apps use this path; Firefox-based apps already remember
-//! their geometry per-profile, and non-isolated apps share the user's real
-//! browser profile and are left untouched.
+//! Firefox-based apps already remember their geometry and don't use this.
+//! Non-isolated Chromium apps pass no `--profile`; see [`crate::window_size`].
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -46,9 +45,20 @@ fn run(args: Vec<String>) -> ! {
     }
 
     if let Some(profile) = &profile
+        && let Some(ext_flag) = external_link_extension_flag(profile, &browser_cmd)
+    {
+        browser_cmd.push(ext_flag);
+    }
+
+    if let Some(profile) = &profile
         && let Some(flags) = geometry_flags(profile, &browser_cmd)
     {
         browser_cmd.extend(flags);
+    }
+
+    // Without an isolated profile the window belongs to the user's own browser.
+    if profile.is_none() && crate::window_size::run(&browser_cmd) {
+        std::process::exit(0);
     }
 
     // Replace this process with the browser so the desktop launcher tracks the
@@ -129,6 +139,22 @@ fn process_owns_profile(pid: u32, profile: &Path) -> bool {
         .split('\0')
         .filter_map(|arg| arg.strip_prefix("--user-data-dir="))
         .any(|dir| Path::new(dir) == profile)
+}
+
+/// Install the per-profile external link handler extension and return the
+/// `--load-extension=<dir>` flag, unless the browser command already manages
+/// extensions or setup is skipped (e.g. for Flatpak browsers).
+fn external_link_extension_flag(profile: &Path, browser_cmd: &[String]) -> Option<String> {
+    if browser_cmd.iter().any(|arg| {
+        arg.starts_with("--load-extension=")
+            || arg.starts_with("--disable-extensions-except=")
+            || arg == "--disable-extensions"
+    }) {
+        return None;
+    }
+
+    let ext_dir = crate::open_url::setup_for_profile(profile, browser_cmd)?;
+    Some(format!("--load-extension={}", ext_dir.display()))
 }
 
 /// Build the geometry flags to restore the window, or `None` when there is

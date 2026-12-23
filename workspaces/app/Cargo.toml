@@ -22,6 +22,7 @@ serde_yaml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 url = { workspace = true }
+x11rb = "0.13"
 
 [build-dependencies]
 anyhow = { workspace = true }
