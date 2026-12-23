@@ -1,9 +1,12 @@
-//! Window size memory for non-isolated Chromium web apps.
+//! Window handling for non-isolated Chromium web apps: size memory and the
+//! window class the desktop uses to group windows.
 //!
 //! These open inside the user's own browser, which neither restores the size of
-//! `--app` windows nor honors `--window-size` when it is already running. So
-//! `launch` stays alive next to the window: it finds it over X11 (the desktop
-//! files force `--ozone-platform=x11`), restores the saved size and records
+//! `--app` windows nor honors `--window-size` when it is already running. It
+//! also gives every window the `--class` it was *started* with, so all apps
+//! would be grouped under whichever one started it. So `launch` stays alive
+//! next to the window: it finds it over X11 (the desktop files force
+//! `--ozone-platform=x11`), sets its class, restores the saved size and records
 //! changes until the window is closed.
 
 use std::collections::HashSet;
@@ -13,19 +16,27 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt, Window};
+use x11rb::protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt, PropMode, Window};
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 const POLL: Duration = Duration::from_millis(500);
+/// Short, so the window is resized before it is noticed at its default size.
+const FAST_POLL: Duration = Duration::from_millis(10);
+/// How long the browser may still override the restored size.
+const SETTLE_TIME: Duration = Duration::from_secs(1);
 const FIND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Start the browser and remember the size of the app window it opens. Returns
-/// `false` without starting anything when that is not possible, so the caller
+/// Start the browser, then give the app window it opens its own class and
+/// remember its size (unless it starts maximized). Returns `false` without starting anything when that is not possible, so the caller
 /// can `exec` the browser as usual.
 pub fn run(browser_cmd: &[String]) -> bool {
-    if browser_cmd.iter().any(|arg| arg == "--start-maximized") {
-        return false;
-    }
+    let maximized = browser_cmd.iter().any(|arg| arg == "--start-maximized");
+    // Set on the app window only: passed to the browser, it would stick to all
+    // its windows if this launch starts it.
+    let class = browser_cmd
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--class="));
     let Some(name) = window_name(browser_cmd) else {
         return false;
     };
@@ -39,7 +50,11 @@ pub fn run(browser_cmd: &[String]) -> bool {
 
     let existing = find_windows(&conn, root, &name);
     let Ok(mut browser) = Command::new(&browser_cmd[0])
-        .args(&browser_cmd[1..])
+        .args(
+            browser_cmd[1..]
+                .iter()
+                .filter(|arg| !arg.starts_with("--class=") && !arg.starts_with("--name=")),
+        )
         .spawn()
     else {
         return false;
@@ -54,11 +69,16 @@ pub fn run(browser_cmd: &[String]) -> bool {
         if started.elapsed() > FIND_TIMEOUT {
             break None;
         }
-        sleep(POLL);
+        sleep(FAST_POLL);
     };
 
     if let Some(window) = window {
-        track(&conn, window, &file);
+        if let Some(class) = class {
+            set_class(&conn, window, class);
+        }
+        if !maximized {
+            track(&conn, window, &file);
+        }
     }
 
     // When this launch started the browser itself, stay until it exits so the
@@ -67,19 +87,28 @@ pub fn run(browser_cmd: &[String]) -> bool {
     true
 }
 
-fn track(conn: &RustConnection, window: Window, file: &PathBuf) {
-    // Let the browser finish applying its own initial bounds first.
-    sleep(POLL);
+/// Matches the `StartupWMClass` of the desktop file.
+fn set_class(conn: &RustConnection, window: Window, class: &str) {
+    // `WM_CLASS` holds the instance and class names, each null terminated.
+    let value = format!("{class}\0{class}\0");
+    let changed = conn.change_property8(
+        PropMode::REPLACE,
+        window,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        value.as_bytes(),
+    );
+    if changed.is_ok() {
+        let _ = conn.flush();
+    }
+}
 
+fn track(conn: &RustConnection, window: Window, file: &PathBuf) {
     let saved = std::fs::read_to_string(file)
         .ok()
         .and_then(|content| parse_size(&content));
-    if let Some((width, height)) = saved {
-        let aux = ConfigureWindowAux::new().width(width).height(height);
-        if conn.configure_window(window, &aux).is_ok() {
-            let _ = conn.flush();
-        }
-        sleep(POLL);
+    if let Some(size) = saved {
+        restore(conn, window, size);
     }
 
     let mut last = saved;
@@ -94,6 +123,26 @@ fn track(conn: &RustConnection, window: Window, file: &PathBuf) {
             }
         }
         sleep(POLL);
+    }
+}
+
+/// Resize right away, and again whenever the browser applies its own initial
+/// bounds on top of it.
+fn restore(conn: &RustConnection, window: Window, (width, height): (u32, u32)) {
+    let aux = ConfigureWindowAux::new().width(width).height(height);
+    let started = Instant::now();
+
+    while started.elapsed() < SETTLE_TIME {
+        match geometry(conn, window) {
+            None => return,
+            Some(size) if size != (width, height) => {
+                if conn.configure_window(window, &aux).is_ok() {
+                    let _ = conn.flush();
+                }
+            }
+            Some(_) => {}
+        }
+        sleep(FAST_POLL);
     }
 }
 
