@@ -83,6 +83,7 @@ web_apps:
       button:
         reset: Reset
         add_icon: Pictogram toevoegen
+        remove_icon: Geselecteerd pictogram verwijderen
     button:
       reset: Reset
       icon: Pictogram wijzigen

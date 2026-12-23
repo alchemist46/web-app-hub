@@ -83,6 +83,7 @@ web_apps:
       button:
         reset: Reset
         add_icon: Add icon
+        remove_icon: Remove selected icon
     button:
       reset: Reset
       icon: Change icon

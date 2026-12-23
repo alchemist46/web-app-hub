@@ -83,6 +83,7 @@ web_apps:
       button:
         reset: Zurücksetzen
         add_icon: Symbol hinzufügen
+        remove_icon: Ausgewähltes Symbol entfernen
     button:
       reset: Zurücksetzen
       icon: Symbol ändern

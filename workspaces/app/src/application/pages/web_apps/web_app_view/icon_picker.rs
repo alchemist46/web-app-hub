@@ -23,7 +23,7 @@ use libadwaita::{
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, mem,
     rc::Rc,
     time::{Duration, SystemTime},
@@ -38,11 +38,15 @@ pub struct IconPicker {
     desktop_file: Rc<RefCell<DesktopFile>>,
     icons: Rc<RefCell<HashMap<String, Rc<Icon>>>>,
     icons_ordered: RefCell<Vec<(String, Rc<Icon>)>>,
+    /// Keys of icons the user removed from the list, so they are not re-added
+    /// by a later (online) reload. Cleared by the reset button.
+    removed_icons: RefCell<HashSet<String>>,
     pref_row_icons: PreferencesRow,
     pref_row_icons_fail: PreferencesRow,
     pref_row_icons_flow_box: RefCell<Option<FlowBox>>,
     pref_group_icons_reset_button: Button,
     pref_group_icons_add_button_row: ButtonRow,
+    pref_group_icons_remove_button_row: ButtonRow,
     content_box: gtk::Box,
     spinner: Spinner,
 }
@@ -68,11 +72,13 @@ impl IconPicker {
         let pref_row_icons_fail = Self::build_pref_row_icons_fail();
         let (pref_group_icons, pref_group_icons_reset_button) = Self::build_pref_group_icons();
         let pref_group_icons_add_button_row = Self::build_pref_row_add_icon();
+        let pref_group_icons_remove_button_row = Self::build_pref_row_remove_icon();
 
         prefs_page.add(&pref_group_icons);
         pref_group_icons.add(&pref_row_icons);
         pref_group_icons.add(&pref_row_icons_fail);
         pref_group_icons.add(&pref_group_icons_add_button_row);
+        pref_group_icons.add(&pref_group_icons_remove_button_row);
 
         content_box.append(&spinner);
         content_box.append(&prefs_page);
@@ -91,11 +97,13 @@ impl IconPicker {
             desktop_file: desktop_file.clone(),
             icons,
             icons_ordered,
+            removed_icons: RefCell::new(HashSet::new()),
             pref_row_icons,
             pref_row_icons_fail,
             pref_row_icons_flow_box: RefCell::new(None),
             pref_group_icons_reset_button,
             pref_group_icons_add_button_row,
+            pref_group_icons_remove_button_row,
             content_box,
             spinner,
         })
@@ -112,6 +120,7 @@ impl IconPicker {
         let self_clone = self.clone();
         self.pref_group_icons_reset_button
             .connect_clicked(move |_| {
+                self_clone.removed_icons.borrow_mut().clear();
                 self_clone.load_icons(true);
             });
 
@@ -119,6 +128,14 @@ impl IconPicker {
         self.pref_group_icons_add_button_row
             .connect_activated(move |_| {
                 self_clone.load_icon_file_picker();
+            });
+
+        let self_clone = self.clone();
+        self.pref_group_icons_remove_button_row
+            .connect_activated(move |_| {
+                if let Err(error) = self_clone.remove_selected_icon() {
+                    error!("Failed to remove icon: {error:?}");
+                }
             });
 
         *is_init = true;
@@ -199,8 +216,19 @@ impl IconPicker {
     }
 
     fn get_selected_icon(self: &Rc<Self>) -> Result<Rc<Icon>> {
-        let url_or_path = self
-            .clone()
+        let url_or_path = self.get_selected_icon_key()?;
+
+        let icon = self
+            .icons
+            .borrow()
+            .get(&url_or_path)
+            .context("Cannot find icon in HashMap???")?
+            .clone();
+        Ok(icon)
+    }
+
+    fn get_selected_icon_key(&self) -> Result<String> {
+        let key = self
             .pref_row_icons_flow_box
             .borrow()
             .clone()
@@ -212,14 +240,38 @@ impl IconPicker {
             .context("Could not get container of selected flowbox item")?
             .widget_name()
             .to_string();
+        Ok(key)
+    }
 
-        let icon = self
-            .icons
+    fn remove_selected_icon(self: &Rc<Self>) -> Result<()> {
+        let key = self.get_selected_icon_key()?;
+        let index = self
+            .icons_ordered
             .borrow()
-            .get(&url_or_path)
-            .context("Cannot find icon in HashMap???")?
-            .clone();
-        Ok(icon)
+            .iter()
+            .position(|(icon_key, _)| *icon_key == key);
+
+        debug!("Removing icon from list: '{key}'");
+
+        self.icons.borrow_mut().remove(&key);
+        self.removed_icons.borrow_mut().insert(key);
+
+        self.set_icons_ordered();
+        self.reload_icon_flowbox();
+
+        // Keep the selection close to where the removed icon was
+        let next_key = {
+            let icons_ordered_borrow = self.icons_ordered.borrow();
+            index
+                .map(|index| index.min(icons_ordered_borrow.len().saturating_sub(1)))
+                .and_then(|index| icons_ordered_borrow.get(index))
+                .map(|(icon_key, _)| icon_key.clone())
+        };
+        if let Some(next_key) = next_key {
+            self.select_icon(&next_key);
+        }
+
+        Ok(())
     }
 
     fn set_icons_loading(&self) {
@@ -323,6 +375,9 @@ impl IconPicker {
             self.select_icon(key);
         }
 
+        self.pref_group_icons_remove_button_row
+            .set_sensitive(!icons_ordered_borrow.is_empty());
+
         if icons_ordered_borrow.is_empty() {
             self.set_no_icons();
         } else {
@@ -348,8 +403,12 @@ impl IconPicker {
         };
 
         let mut self_icons_borrow = self.icons.borrow_mut();
+        let removed_icons_borrow = self.removed_icons.borrow();
 
         for (url, icon) in icons {
+            if removed_icons_borrow.contains(&url) {
+                continue;
+            }
             self_icons_borrow.insert(url, icon);
         }
 
@@ -361,6 +420,10 @@ impl IconPicker {
     }
 
     fn set_local_icon(self: &Rc<Self>) -> Result<()> {
+        if self.removed_icons.borrow().contains(Self::CURRENT_ICON_KEY) {
+            return Ok(());
+        }
+
         let Some(current_icon_path) = self.desktop_file.borrow().get_icon_path() else {
             bail!("No icon saved")
         };
@@ -459,6 +522,7 @@ impl IconPicker {
                     }
                 };
 
+                self_clone.removed_icons.borrow_mut().remove(&filename);
                 self_clone
                     .icons
                     .borrow_mut()
@@ -500,6 +564,11 @@ impl IconPicker {
         desktop_file_borrow.set_icon_path(&save_path);
         drop(desktop_file_borrow);
 
+        // The saved icon becomes the new "current" icon, which should be listed again
+        self.removed_icons
+            .borrow_mut()
+            .remove(Self::CURRENT_ICON_KEY);
+
         Ok(())
     }
 
@@ -536,6 +605,15 @@ impl IconPicker {
         ButtonRow::builder()
             .title(t!("web_apps.web_app_view.icon.button.add_icon"))
             .start_icon_name("list-add-symbolic")
+            .build()
+    }
+
+    fn build_pref_row_remove_icon() -> ButtonRow {
+        ButtonRow::builder()
+            .title(t!("web_apps.web_app_view.icon.button.remove_icon"))
+            .start_icon_name("user-trash-symbolic")
+            .css_classes(["destructive-action"])
+            .sensitive(false)
             .build()
     }
 
