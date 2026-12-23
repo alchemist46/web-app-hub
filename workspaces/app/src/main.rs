@@ -10,7 +10,6 @@
 
 mod application;
 mod launch;
-mod open_url;
 mod window_size;
 
 use application::App;
@@ -83,10 +82,10 @@ fn init_locale() {
 }
 
 fn main() {
-    // Handle the `launch` and `open-url` subcommands (used by isolated Chromium
-    // web app desktop files to restore window geometry and open external links
-    // in the OS default browser) before any GUI/i18n setup.
-    if launch::maybe_run() || open_url::maybe_run() {
+    // Handle the `launch` subcommand (used by Chromium web app desktop files to
+    // restore window geometry) before any GUI/i18n setup. It never returns on a
+    // launch invocation.
+    if launch::maybe_run() {
         return;
     }
 
